@@ -1,0 +1,1 @@
+{"CORSRules":[{"AllowedHeaders":["*"],"AllowedMethods":["GET","PUT","POST","HEAD","DELETE"],"AllowedOrigins":["https://dibyashaktimoharana.github.io","http://localhost:8080","*"],"ExposeHeaders":["ETag","x-amz-meta-custom-header"],"MaxAgeSeconds":3000}]}

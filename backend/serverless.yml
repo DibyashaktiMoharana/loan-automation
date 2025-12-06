@@ -1,0 +1,169 @@
+# =============================================================================
+# Loan Eligibility Engine - Serverless Framework Configuration
+# =============================================================================
+service: loan-eligibility-engine
+frameworkVersion: "3"
+
+# =============================================================================
+# PROVIDER CONFIGURATION
+# =============================================================================
+provider:
+  name: aws
+  runtime: python3.9
+  region: ap-south-1
+  stage: ${opt:stage, 'dev'}
+  memorySize: 256
+  timeout: 30
+
+  # Environment variables available to all functions
+  environment:
+    STAGE: ${self:provider.stage}
+    S3_BUCKET: loan-csv-${self:provider.stage}-${aws:accountId}
+    DB_HOST: ${env:DB_HOST, 'localhost'}
+    DB_PORT: ${env:DB_PORT, '5432'}
+    DB_NAME: ${env:DB_NAME, 'loan_engine'}
+    DB_USER: ${env:DB_USER, 'postgres'}
+    DB_PASSWORD: ${env:DB_PASSWORD, ''}
+    N8N_WEBHOOK_URL: ${env:N8N_WEBHOOK_URL, ''}
+    N8N_WEBHOOK_SECRET: ${env:N8N_WEBHOOK_SECRET, ''}
+
+  # IAM Role permissions
+  iam:
+    role:
+      statements:
+        - Effect: Allow
+          Action:
+            - s3:PutObject
+            - s3:GetObject
+            - s3:DeleteObject
+            - s3:HeadObject
+          Resource: "arn:aws:s3:::loan-csv-${self:provider.stage}-${aws:accountId}/*"
+        - Effect: Allow
+          Action:
+            - s3:ListBucket
+          Resource: "arn:aws:s3:::loan-csv-${self:provider.stage}-${aws:accountId}"
+        - Effect: Allow
+          Action:
+            - logs:CreateLogGroup
+            - logs:CreateLogStream
+            - logs:PutLogEvents
+          Resource: "*"
+
+# =============================================================================
+# CUSTOM VARIABLES
+# =============================================================================
+custom:
+  bucketName: loan-csv-${self:provider.stage}-${aws:accountId}
+  pythonRequirements:
+    dockerizePip: false
+    slim: true
+    strip: false
+    noDeploy:
+      - psycopg2
+      - psycopg2-binary
+      - aws-psycopg2
+      - pytest
+      - black
+      - flake8
+
+# =============================================================================
+# PLUGINS
+# =============================================================================
+plugins:
+  - serverless-python-requirements
+
+# =============================================================================
+# LAYERS - psycopg2 for Lambda
+# =============================================================================
+layers:
+  psycopg2:
+    path: layer
+    name: psycopg2-layer-${self:provider.stage}
+    description: psycopg2-binary for Python 3.9
+    compatibleRuntimes:
+      - python3.9
+
+# =============================================================================
+# LAMBDA FUNCTIONS
+# =============================================================================
+functions:
+  generatePresignedUrl:
+    handler: src/handlers/generate_presigned_url.handler
+    description: Generates presigned URLs for direct S3 uploads
+    memorySize: 128
+    timeout: 10
+    events:
+      - http:
+          path: upload-url
+          method: get
+          cors: true
+
+  csvProcessor:
+    handler: src/handlers/csv_processor.handler
+    description: Processes uploaded CSV files and stores data in PostgreSQL
+    memorySize: 512
+    timeout: 120
+    layers:
+      - !Ref Psycopg2LambdaLayer
+
+# =============================================================================
+# RESOURCES
+# =============================================================================
+resources:
+  Resources:
+    # S3 Bucket for CSV uploads
+    UploadBucket:
+      Type: AWS::S3::Bucket
+      Properties:
+        BucketName: ${self:custom.bucketName}
+        CorsConfiguration:
+          CorsRules:
+            - AllowedHeaders: ["*"]
+              AllowedMethods: [GET, PUT, POST]
+              AllowedOrigins: ["*"]
+              MaxAge: 3000
+        NotificationConfiguration:
+          LambdaConfigurations:
+            - Event: s3:ObjectCreated:*
+              Function: !GetAtt CsvProcessorLambdaFunction.Arn
+              Filter:
+                S3Key:
+                  Rules:
+                    - Name: prefix
+                      Value: uploads/
+                    - Name: suffix
+                      Value: .csv
+
+    # Permission for S3 to invoke Lambda
+    CsvProcessorLambdaPermissionS3:
+      Type: AWS::Lambda::Permission
+      Properties:
+        FunctionName: !GetAtt CsvProcessorLambdaFunction.Arn
+        Action: lambda:InvokeFunction
+        Principal: s3.amazonaws.com
+        SourceAccount: !Ref AWS::AccountId
+        SourceArn: !Sub "arn:aws:s3:::${self:custom.bucketName}"
+
+  Outputs:
+    UploadBucketName:
+      Description: S3 bucket for CSV uploads
+      Value: !Ref UploadBucket
+    ApiEndpoint:
+      Description: API Gateway endpoint URL
+      Value: !Sub "https://${ApiGatewayRestApi}.execute-api.${AWS::Region}.amazonaws.com/${self:provider.stage}"
+
+# =============================================================================
+# PACKAGE CONFIGURATION
+# =============================================================================
+package:
+  patterns:
+    - "!.git/**"
+    - "!.gitignore"
+    - "!.env*"
+    - "!**/__pycache__/**"
+    - "!tests/**"
+    - "!node_modules/**"
+    - "!.serverless/**"
+    - "!*.md"
+    - "!*.py"
+    - "src/**"

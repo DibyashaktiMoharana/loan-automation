@@ -1,0 +1,412 @@
+{
+  "name": "Workflow C - User Notification",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "send-notifications",
+        "options": {}
+      },
+      "id": "337ec839-66c1-4021-967e-ea77b041c76c",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        208
+      ],
+      "webhookId": "send-notifications-webhook",
+      "notes": "Can also be triggered manually or by Workflow B"
+    },
+    {
+      "parameters": {},
+      "id": "9f3744bf-1ede-4d90-9968-361c7a88bf75",
+      "name": "Merge Triggers",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [
+        208,
+        112
+      ],
+      "notes": "Handle both scheduled and manual triggers"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT \n  m.id AS match_id,\n  m.match_score,\n  m.match_reason,\n  u.id AS user_db_id,\n  u.user_id,\n  u.email,\n  u.monthly_income,\n  u.credit_score,\n  p.id AS product_db_id,\n  p.product_name,\n  p.provider,\n  p.interest_rate_min,\n  p.interest_rate_max\nFROM matches m\nJOIN users u ON m.user_id = u.id\nJOIN loan_products p ON m.loan_product_id = p.id\nWHERE m.notification_sent = FALSE\nORDER BY u.email, p.interest_rate_min ASC\nLIMIT 100",
+        "options": {}
+      },
+      "id": "c5fd1e45-f541-4a67-81a8-8eb17318c73f",
+      "name": "Get Pending Notifications",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.3,
+      "position": [
+        400,
+        112
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "Z87vUAdNb0QcwEii",
+          "name": "Postgres account"
+        }
+      },
+      "notes": "Fetch matches not yet notified"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "has-results",
+              "leftValue": "={{ $json.match_id }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "64822b77-b84b-4d17-87a2-acb19b1620b9",
+      "name": "Has Pending?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        608,
+        112
+      ],
+      "notes": "Check if there are any notifications to send"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Group matches by user email for consolidated notifications\nconst items = $input.all();\nconst groupedByUser = {};\n\nfor (const item of items) {\n  const email = item.json.email;\n  if (!groupedByUser[email]) {\n    groupedByUser[email] = {\n      email: email,\n      user_id: item.json.user_id,\n      user_name: item.json.user_id,\n      credit_score: item.json.credit_score,\n      monthly_income: item.json.monthly_income,\n      products: [],\n      match_ids: []\n    };\n  }\n  \n  groupedByUser[email].products.push({\n    product_name: item.json.product_name,\n    provider: item.json.provider,\n    interest_rate_min: item.json.interest_rate_min,\n    interest_rate_max: item.json.interest_rate_max,\n    match_score: item.json.match_score,\n    match_reason: item.json.match_reason\n  });\n  \n  groupedByUser[email].match_ids.push(item.json.match_id);\n}\n\nreturn Object.values(groupedByUser).map(user => ({ json: user }));"
+      },
+      "id": "225e2abc-7fe6-458a-ac4b-0a7b6fb0b045",
+      "name": "Group by User",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        752,
+        -192
+      ],
+      "notes": "Consolidate multiple matches per user into single email"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const item = $input.item.json;\nconst user = item.data ? item.data : item;\n\nconst email = user.email || 'no-email';\nconst userName = user.user_name || user.name || 'Valued Customer';\nconst userId = user.user_id || 'unknown';\nconst creditScore = user.credit_score || 'N/A';\nconst monthlyIncome = user.monthly_income || '0';\nconst matchIds = user.match_ids || [];\n\nlet products = user.products || user.matches || [];\nif (!Array.isArray(products)) {\n  products = [];\n}\n\n// Deduplicate\nconst uniqueProducts = [];\nconst seen = new Set();\nfor (const p of products) {\n  const name = p.product_name || p.name || 'Unknown';\n  if (!seen.has(name)) {\n    seen.add(name);\n    uniqueProducts.push(p);\n  }\n}\n\nconst matchCount = uniqueProducts.length;\n\n// Build plain text body\nlet productList = '';\nuniqueProducts.slice(0, 5).forEach((p, index) => {\n  const name = p.product_name || p.name || 'Loan Product';\n  const provider = p.provider || 'Provider';\n  const rateMin = p.interest_rate_min || '?';\n  const rateMax = p.interest_rate_max || '?';\n  productList += `${index + 1}. ${name} - ${provider} - Interest ${rateMin} to ${rateMax} percent\\n`;\n});\n\nconst body = `Great News ${userName}\n\nBased on your profile with Credit Score ${creditScore} and Monthly Income ${monthlyIncome}, you qualify for ${matchCount} loan products.\n\nTop Matching Products:\n${productList}\nLog in to your dashboard to view all matches and apply.\n\nThis is an automated notification from Loan Eligibility Engine.`;\n\n// Simple subject without special characters\nconst subject = `You qualify for ${matchCount} loan products`;\n\nreturn {\n  json: {\n    email: email,\n    subject: subject,\n    body: body,\n    user_id: userId,\n    match_ids: matchIds\n  }\n};"
+      },
+      "id": "adafddc7-cd3e-4451-bae6-226eff053c9f",
+      "name": "Generate Email HTML",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1168,
+        -432
+      ],
+      "notes": "Create personalized HTML email for each user"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE matches \nSET notification_sent = TRUE,\n    notification_sent_at = NOW()\nWHERE id IN ({{ $('Generate Email HTML').item.json.match_ids.join(',') }})",
+        "options": {}
+      },
+      "id": "cc1aee0f-8201-47ae-ae8e-028a7b2c5b1e",
+      "name": "Mark as Notified",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.3,
+      "position": [
+        1808,
+        -176
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "Z87vUAdNb0QcwEii",
+          "name": "Postgres account"
+        }
+      },
+      "notes": "Update matches to prevent duplicate notifications"
+    },
+    {
+      "parameters": {},
+      "id": "762b2dc5-d926-4fe9-ad1a-1b6028aa35a7",
+      "name": "Wait 2s",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2016,
+        -176
+      ],
+      "webhookId": "64f5e937-2da9-45b0-af24-25fc9d1bc5fc",
+      "notes": "Rate limit: wait between batches"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "no-pending",
+              "name": "message",
+              "value": "No pending notifications to send",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "85ccffb7-1659-49f5-b556-68d04c007f6b",
+      "name": "No Pending",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.3,
+      "position": [
+        800,
+        208
+      ],
+      "notes": "Log when there are no pending notifications"
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "629263ee-741c-4f33-8fd4-4f84cc9be181",
+      "name": "When Executed by Another Workflow"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        928,
+        -448
+      ],
+      "id": "7797be12-ab1b-4a35-a90e-8a6802e4e13c",
+      "name": "Loop Over Items"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://email.ap-south-1.amazonaws.com",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "aws",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/x-www-form-urlencoded"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "Action",
+              "value": "SendEmail"
+            },
+            {
+              "name": "Source",
+              "value": "solomonpioneer18@gmail.com"
+            },
+            {
+              "name": "Destination.ToAddresses.member.1",
+              "value": "={{ $json.email }}"
+            },
+            {
+              "name": "Message.Subject.Data",
+              "value": "={{ $json.subject }}"
+            },
+            {
+              "name": "Message.Body.Text.Data",
+              "value": "={{ $json.body }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        1472,
+        -240
+      ],
+      "id": "915c4399-aa91-4881-a5c1-407d542613f7",
+      "name": "HTTP Request",
+      "credentials": {
+        "aws": {
+          "id": "2csefsM06fDR45wg",
+          "name": "AWS (IAM) account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Merge Triggers",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge Triggers": {
+      "main": [
+        [
+          {
+            "node": "Get Pending Notifications",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Pending Notifications": {
+      "main": [
+        [
+          {
+            "node": "Has Pending?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Pending?": {
+      "main": [
+        [
+          {
+            "node": "Group by User",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Pending",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Group by User": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Email HTML": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark as Notified": {
+      "main": [
+        [
+          {
+            "node": "Wait 2s",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 2s": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "node": "Merge Triggers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Items": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Generate Email HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "Mark as Notified",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "f54a1692-96f5-41ea-b686-9ec87c037ffe",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "3a5a2512949399115565867a73a413ec6ba215c8f2df385f78b33238a6639b7c"
+  },
+  "id": "pqgHxiunVbRLeLk1",
+  "tags": [
+    {
+      "name": "loan-engine",
+      "id": "LARidlu9EUnt1thM",
+      "updatedAt": "2025-12-06T08:04:41.216Z",
+      "createdAt": "2025-12-06T08:04:41.216Z"
+    }
+  ]
+}

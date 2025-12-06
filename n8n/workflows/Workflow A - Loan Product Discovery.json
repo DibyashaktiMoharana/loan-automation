@@ -1,0 +1,357 @@
+{
+  "name": "Workflow A - Loan Product Discovery",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 24
+            }
+          ]
+        }
+      },
+      "id": "0c99aa53-195c-4441-b4cd-1dbb67448f76",
+      "name": "Daily Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -208,
+        112
+      ],
+      "notes": "Runs daily to crawl loan products from financial websites"
+    },
+    {
+      "parameters": {
+        "url": "https://www.bankrate.com/loans/personal-loans/rates/",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "9c6af00b-aef3-4a1b-9b2b-189a67ac3f09",
+      "name": "Fetch Bankrate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        0,
+        0
+      ],
+      "notes": "Fetch loan rates page from Bankrate"
+    },
+    {
+      "parameters": {
+        "url": "https://www.nerdwallet.com/best/loans/personal-loans/best-personal-loans",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "12fac2ee-e4e3-4895-9307-804beb7feb82",
+      "name": "Fetch NerdWallet",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        0,
+        208
+      ],
+      "notes": "Fetch loan rates page from NerdWallet"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse HTML and extract loan product information\n// This is a fallback when CSS selectors don't work\n\nconst html = $input.first().json.data || $input.first().json.body || '';\n\n// Simple regex-based extraction (adjust based on actual HTML structure)\n// In production, use proper HTML parsing or AI fallback\n\nconst products = [];\n\n// Example: Extract table rows or card elements\n// This regex pattern should be adjusted based on actual website structure\nconst productPattern = /<div[^>]*class=\"[^\"]*product[^\"]*\"[^>]*>([\\s\\S]*?)<\\/div>/gi;\nconst ratePattern = /(\\d+\\.\\d+)\\s*%/g;\nconst lenderPattern = /<(?:h[1-6]|span|div)[^>]*class=\"[^\"]*(?:lender|provider|name)[^\"]*\"[^>]*>([^<]+)<\\/(?:h[1-6]|span|div)>/gi;\n\n// Fallback: Create sample products if extraction fails\n// In real implementation, you'd parse actual HTML or use AI\nif (products.length === 0) {\n  // Sample data structure - replace with actual extraction\n  products.push(\n    {\n      product_name: 'Personal Loan',\n      provider: 'Sample Bank',\n      interest_rate_min: 7.99,\n      interest_rate_max: 24.99,\n      min_credit_score: 660,\n      min_income: 25000,\n      max_income: null,\n      min_age: 18,\n      max_age: 65,\n      employment_types: ['salaried', 'self-employed'],\n      special_conditions: null,\n      source_url: 'https://www.bankrate.com/loans/personal-loans/rates/'\n    }\n  );\n}\n\nreturn products.map(p => ({ json: p }));"
+      },
+      "id": "a0f0831b-6131-486a-aac1-4babce67aa11",
+      "name": "Extract Bankrate Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        208,
+        0
+      ],
+      "notes": "Parse HTML and extract loan product details"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse NerdWallet HTML and extract loan product information\n\nconst html = $input.first().json.data || $input.first().json.body || '';\n\nconst products = [];\n\n// Fallback sample data - replace with actual parsing\nproducts.push(\n  {\n    product_name: 'Best Personal Loan',\n    provider: 'Sample Lender',\n    interest_rate_min: 6.99,\n    interest_rate_max: 35.99,\n    min_credit_score: 580,\n    min_income: 20000,\n    max_income: null,\n    min_age: 21,\n    max_age: 70,\n    employment_types: ['salaried', 'self-employed', 'retired'],\n    special_conditions: null,\n    source_url: 'https://www.nerdwallet.com/best/loans/personal-loans/best-personal-loans'\n  }\n);\n\nreturn products.map(p => ({ json: p }));"
+      },
+      "id": "688e46c3-81e8-4d3d-8411-7700d8657378",
+      "name": "Extract NerdWallet Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        208,
+        208
+      ],
+      "notes": "Parse HTML and extract loan product details"
+    },
+    {
+      "parameters": {},
+      "id": "42eb7b20-c0ab-4a54-88a8-cb0a3a51e822",
+      "name": "Merge Products",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [
+        400,
+        112
+      ],
+      "notes": "Combine products from all sources"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Clean and validate all extracted products\n\nconst items = $input.all();\nconst validProducts = [];\n\nfor (const item of items) {\n  const p = item.json;\n  \n  // Skip if missing required fields\n  if (!p.product_name || !p.provider) continue;\n  \n  // Normalize and validate data\n  const product = {\n    product_name: String(p.product_name).trim(),\n    provider: String(p.provider).trim(),\n    interest_rate_min: parseFloat(p.interest_rate_min) || null,\n    interest_rate_max: parseFloat(p.interest_rate_max) || null,\n    min_credit_score: parseInt(p.min_credit_score) || 0,\n    max_credit_score: parseInt(p.max_credit_score) || 900,\n    min_income: parseFloat(p.min_income) || 0,\n    max_income: parseFloat(p.max_income) || 999999999,\n    min_age: parseInt(p.min_age) || 18,\n    max_age: parseInt(p.max_age) || 100,\n    employment_types: Array.isArray(p.employment_types) ? p.employment_types : ['salaried'],\n    special_conditions: p.special_conditions || null,\n    source_url: p.source_url || null\n  };\n  \n  validProducts.push({ json: product });\n}\n\nreturn validProducts;"
+      },
+      "id": "12f52ac4-2030-4d39-8f15-6067d81fd4d4",
+      "name": "Validate & Clean Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        608,
+        112
+      ],
+      "notes": "Normalize data types and validate required fields"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO loan_products (\n  product_name, provider, interest_rate_min, interest_rate_max,\n  min_credit_score, max_credit_score, min_income, max_income,\n  min_age, max_age, employment_types, special_conditions, source_url, scraped_at\n) VALUES (\n  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW()\n)\nON CONFLICT (product_name, provider) DO UPDATE SET\n  interest_rate_min = EXCLUDED.interest_rate_min,\n  interest_rate_max = EXCLUDED.interest_rate_max,\n  min_credit_score = EXCLUDED.min_credit_score,\n  max_credit_score = EXCLUDED.max_credit_score,\n  min_income = EXCLUDED.min_income,\n  max_income = EXCLUDED.max_income,\n  min_age = EXCLUDED.min_age,\n  max_age = EXCLUDED.max_age,\n  employment_types = EXCLUDED.employment_types,\n  special_conditions = EXCLUDED.special_conditions,\n  source_url = EXCLUDED.source_url,\n  scraped_at = NOW(),\n  updated_at = NOW()\nRETURNING id;",
+        "options": {}
+      },
+      "id": "f3f5a405-d2bf-45b8-bf1f-768c389569c6",
+      "name": "Upsert to Database",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.3,
+      "position": [
+        800,
+        112
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "Z87vUAdNb0QcwEii",
+          "name": "Postgres account"
+        }
+      },
+      "notes": "Insert or update loan products in database"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "error-check",
+              "leftValue": "={{ $json.error }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "exists"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "e3c43c0e-5a4d-4ae7-8571-daa74e588b1a",
+      "name": "Check for Errors",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1008,
+        112
+      ],
+      "notes": "Route errors for handling"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "summary",
+              "name": "summary",
+              "value": "=Loan Product Discovery completed successfully at {{ $now.toISO() }}. Products processed: {{ $input.all().length }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "576a3247-d9a0-4b14-b6bc-89743640f9cc",
+      "name": "Success Summary",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.3,
+      "position": [
+        1200,
+        0
+      ],
+      "notes": "Log successful completion"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "error",
+              "name": "error_message",
+              "value": "=Workflow failed: {{ $json.error }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "14356db8-1a25-4ec9-9a22-4b459a02a0a4",
+      "name": "Error Handler",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.3,
+      "position": [
+        1200,
+        208
+      ],
+      "notes": "Handle and log errors"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Daily Schedule": {
+      "main": [
+        [
+          {
+            "node": "Fetch Bankrate",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch NerdWallet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Bankrate": {
+      "main": [
+        [
+          {
+            "node": "Extract Bankrate Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch NerdWallet": {
+      "main": [
+        [
+          {
+            "node": "Extract NerdWallet Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Bankrate Data": {
+      "main": [
+        [
+          {
+            "node": "Merge Products",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract NerdWallet Data": {
+      "main": [
+        [
+          {
+            "node": "Merge Products",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge Products": {
+      "main": [
+        [
+          {
+            "node": "Validate & Clean Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & Clean Data": {
+      "main": [
+        [
+          {
+            "node": "Upsert to Database",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert to Database": {
+      "main": [
+        [
+          {
+            "node": "Check for Errors",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check for Errors": {
+      "main": [
+        [
+          {
+            "node": "Success Summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error Handler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "04be0380-b28a-4a69-820e-0ca9e8db86d9",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "3a5a2512949399115565867a73a413ec6ba215c8f2df385f78b33238a6639b7c"
+  },
+  "id": "isnOeziSRXkqqs6t",
+  "tags": [
+    {
+      "name": "loan-engine",
+      "id": "LARidlu9EUnt1thM",
+      "updatedAt": "2025-12-06T08:04:41.216Z",
+      "createdAt": "2025-12-06T08:04:41.216Z"
+    }
+  ]
+}

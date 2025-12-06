@@ -1,0 +1,47 @@
+# Dependencies
+node_modules/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+venv/
+env/
+ENV/
+*.egg-info/
+*.dist-info/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Lambda Layer Artifacts (Rebuild using instructions in README)
+backend/layer/
+
+# Sample Data
+# sample data to be set by the user based on the verified emails only due to sandboxing in AWS SES
+sample_user_data.json
+
+# Environment Variables
+.env
+.env.local
+.env.*.local
+*.env
+
+# Serverless
+.serverless/
+
+# IDEs
+.vscode/
+.idea/
+
+# OS Files
+.DS_Store
+Thumbs.db
+
+# n8n
+n8n/local_files/
+n8n/.env
+
+# Logs
+*.log
+npm-debug.log*

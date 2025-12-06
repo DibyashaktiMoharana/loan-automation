@@ -1,0 +1,457 @@
+{
+  "name": "Workflow B - User-Loan Matching",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "match-users",
+        "options": {}
+      },
+      "id": "61518c7c-3732-4b75-b17c-2002a679b895",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [
+        -1168,
+        112
+      ],
+      "webhookId": "match-users-webhook",
+      "notes": "Triggered by Lambda after CSV processing completes"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, user_id, email, monthly_income, credit_score, employment_status, age FROM users WHERE batch_id = $1 OR $1 IS NULL ORDER BY id",
+        "options": {
+          "queryReplacement": "={{ [$json.batch_id] }}"
+        }
+      },
+      "id": "883bc201-8645-437b-9109-d5d1084ddd90",
+      "name": "Get Users from Batch",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.3,
+      "position": [
+        -928,
+        -128
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "Z87vUAdNb0QcwEii",
+          "name": "Postgres account"
+        }
+      },
+      "notes": "Fetch users from the processed batch"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, product_name, provider, interest_rate_min, interest_rate_max, min_credit_score, max_credit_score, min_income, max_income, min_age, max_age, employment_types, special_conditions FROM loan_products WHERE is_active = TRUE",
+        "options": {}
+      },
+      "id": "45941439-0f36-4047-97e6-e001d9c0a3c3",
+      "name": "Get Active Loan Products",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.3,
+      "position": [
+        -928,
+        352
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "Z87vUAdNb0QcwEii",
+          "name": "Postgres account"
+        }
+      },
+      "notes": "Fetch all active loan products"
+    },
+    {
+      "parameters": {
+        "jsCode": "// All data comes merged - separate users and products\nconst allData = $input.all().map(item => item.json);\n\nconst users = allData.filter(item => item.user_id && item.email);\nconst products = allData.filter(item => item.product_name && item.min_credit_score);\n\nconsole.log('Users:', users.length, 'Products:', products.length);\n\nconst candidates = [];\n\nfor (const user of users) {\n  for (const product of products) {\n    if (Number(user.credit_score) < Number(product.min_credit_score)) continue;\n    if (product.max_credit_score && Number(user.credit_score) > Number(product.max_credit_score)) continue;\n    if (Number(user.monthly_income) < Number(product.min_income)) continue;\n    if (product.max_income && Number(user.monthly_income) > Number(product.max_income)) continue;\n    if (Number(user.age) < Number(product.min_age)) continue;\n    if (product.max_age && Number(user.age) > Number(product.max_age)) continue;\n    \n    let allowedTypes = product.employment_types || ['salaried'];\n    if (typeof allowedTypes === 'string') {\n      allowedTypes = allowedTypes.replace(/[{}]/g, '').split(',');\n    }\n    if (!allowedTypes.includes(user.employment_status)) continue;\n    \n    candidates.push({ user, product, stage1_passed: true });\n  }\n}\n\nconsole.log('Candidates:', candidates.length);\nreturn candidates.map(c => ({ json: c }));"
+      },
+      "id": "8b41956b-cf3b-49a6-a850-0ad6a0e7dd36",
+      "name": "Stage 1: Rule-Based Pre-Filter",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -608,
+        112
+      ],
+      "notes": "Fast SQL-compatible filtering - eliminates 90% of candidates"
+    },
+    {
+      "parameters": {
+        "jsCode": "// =============================================================================\n// STAGE 2: Complex Logic Filter (The Code)\n// =============================================================================\n// This stage handles more complex business rules that are hard to express in SQL.\n// Examples: conditional rules, edge cases, custom scoring.\n// Still fast (JavaScript execution) but more flexible than Stage 1.\n// =============================================================================\n\nconst candidates = $input.all();\nconst filtered = [];\n\nfor (const item of candidates) {\n  const { user, product } = item.json;\n  let score = 100;  // Start with perfect score\n  let reasons = [];\n  \n  // Complex Rule 1: Young applicants (< 25) need higher income\n  if (user.age < 25 && user.monthly_income < 30000) {\n    score -= 20;\n    reasons.push('Young applicant with moderate income');\n  }\n  \n  // Complex Rule 2: Self-employed need better credit\n  if (user.employment_status === 'self-employed' && user.credit_score < 700) {\n    score -= 15;\n    reasons.push('Self-employed with moderate credit');\n  }\n  \n  // Complex Rule 3: Boost score for excellent profiles\n  if (user.credit_score >= 750 && user.monthly_income >= 75000) {\n    score += 10;\n    reasons.push('Excellent credit and income profile');\n  }\n  \n  // Complex Rule 4: Income-to-age ratio check\n  const incomeAgeRatio = user.monthly_income / user.age;\n  if (incomeAgeRatio < 500) {\n    score -= 10;\n    reasons.push('Low income relative to age');\n  }\n  \n  // Only pass candidates with score >= 70 to Stage 3\n  if (score >= 70) {\n    filtered.push({\n      json: {\n        user: user,\n        product: product,\n        stage2_score: score,\n        stage2_reasons: reasons,\n        needs_ai_check: product.special_conditions ? true : false\n      }\n    });\n  }\n}\n\nconsole.log(`Stage 2 complete: ${filtered.length} candidates passed (score >= 70)`);\n\nreturn filtered;"
+      },
+      "id": "3183099a-4a27-40ce-8b4b-5b34f780da50",
+      "name": "Stage 2: Complex Logic Filter",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -400,
+        112
+      ],
+      "notes": "JavaScript-based complex rules - scoring and conditional logic"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "needs-ai",
+              "leftValue": "={{ $json.needs_ai_check }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b1ad3c96-266e-4768-bdb8-a3a18258f52b",
+      "name": "Needs AI Check?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -208,
+        112
+      ],
+      "notes": "Route candidates with special_conditions to AI evaluation"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse Gemini AI response and combine with original data\nconst items = $input.all();\nconst originalData = $('Needs AI Check?').all();\n\nconst results = [];\n\nfor (let i = 0; i < items.length; i++) {\n  const item = items[i];\n  const original = originalData[i]?.json || {};\n  \n  let aiResult = { eligible: true, confidence: 100, reason: 'AI check passed' };\n  \n  try {\n    // Get text from Gemini response\n    let responseText = '';\n    \n    if (item.json?.content?.parts?.[0]?.text) {\n      responseText = item.json.content.parts[0].text;\n    } else if (item.json?.text) {\n      responseText = item.json.text;\n    } else if (typeof item.json === 'string') {\n      responseText = item.json;\n    }\n    \n    // Clean up and parse JSON\n    const cleanJson = responseText.replace(/```json\\n?|```\\n?/g, '').trim();\n    aiResult = JSON.parse(cleanJson);\n  } catch (e) {\n    console.log('Parse error:', e.message);\n  }\n  \n  // Only pass eligible candidates\n  if (aiResult.eligible) {\n    results.push({\n      json: {\n        user: original.user,\n        product: original.product,\n        stage2_score: original.stage2_score || 100,\n        ai_eligible: aiResult.eligible,\n        ai_confidence: aiResult.confidence,\n        ai_reason: aiResult.reason\n      }\n    });\n  }\n}\n\nconsole.log('AI approved:', results.length, 'of', items.length);\nreturn results;"
+      },
+      "id": "0c05caab-3d35-4568-bbf4-8542f01d006a",
+      "name": "Parse AI Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        208,
+        0
+      ],
+      "notes": "Parse Gemini response and determine final eligibility"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Direct pass for candidates without special conditions\nconst item = $input.first();\n\nreturn [{\n  json: {\n    user: item.json.user,\n    product: item.json.product,\n    match_score: item.json.stage2_score,\n    match_reason: `Rule-based match: ${item.json.stage2_reasons.join('; ')}`,\n    matched_by: 'rule'\n  }\n}];"
+      },
+      "id": "a90c9acc-81ea-4e4f-bea1-b547f972cfcc",
+      "name": "Direct Pass (No AI)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        208
+      ],
+      "notes": "Pass candidates without special_conditions directly"
+    },
+    {
+      "parameters": {},
+      "id": "32f6d3a6-280e-48fe-9068-635d612877cf",
+      "name": "Merge All Matches",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [
+        400,
+        112
+      ],
+      "notes": "Combine AI-evaluated and direct-pass matches"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO matches (user_id, loan_product_id, match_score, match_reason, matched_by) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (user_id, loan_product_id) DO UPDATE SET match_score = EXCLUDED.match_score, match_reason = EXCLUDED.match_reason RETURNING id",
+        "options": {
+          "queryReplacement": "={{ [$json.user.id, $json.product.id, $json.stage2_score || 80, $json.ai_reason || 'Rule-based match', 'system'] }}"
+        }
+      },
+      "id": "eb979535-0c83-4e2b-9ac0-2e4a86abdbf2",
+      "name": "Save Matches to Database",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.3,
+      "position": [
+        608,
+        112
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "Z87vUAdNb0QcwEii",
+          "name": "Postgres account"
+        }
+      },
+      "notes": "Persist matches to database"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"success\": true,\n  \"message\": \"Matching completed\",\n  \"matches_created\": {{ $input.all().length }},\n  \"timestamp\": \"{{ $now.toISO() }}\"\n}",
+        "options": {}
+      },
+      "id": "d206f523-1532-48fb-91bc-584efcc0dce5",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        1008,
+        112
+      ],
+      "notes": "Return success response to Lambda"
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "pqgHxiunVbRLeLk1",
+          "mode": "list",
+          "cachedResultUrl": "/workflow/pqgHxiunVbRLeLk1",
+          "cachedResultName": "Workflow C - User Notification"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        800,
+        112
+      ],
+      "id": "03c7a275-0f6a-457f-886c-6fefdbcd8bbe",
+      "name": "Call 'Workflow C - User Notification'"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        -736,
+        112
+      ],
+      "id": "07ab2f69-ff69-4bf7-9dfb-b791a2796e21",
+      "name": "Merge"
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "models/gemini-2.0-flash-lite",
+          "mode": "list",
+          "cachedResultName": "models/gemini-2.0-flash-lite"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "=You are a loan eligibility evaluator. Analyze if this user meets the special conditions for a loan product.\n\nUser Profile:\n- User ID: {{ $json.user.user_id }}\n- Monthly Income: ${{ $json.user.monthly_income }}\n- Credit Score: {{ $json.user.credit_score }}\n- Employment: {{ $json.user.employment_status }}\n- Age: {{ $json.user.age }}\n\nLoan Product: {{ $json.product.product_name }}\nSpecial Conditions: {{ $json.product.special_conditions }}\n\nBased on the special conditions, is this user eligible? \nRespond with ONLY a JSON object (no markdown, no explanation):\n{\"eligible\": true, \"confidence\": 85, \"reason\": \"brief explanation\"}"
+            }
+          ]
+        },
+        "jsonOutput": true,
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.googleGemini",
+      "typeVersion": 1,
+      "position": [
+        -64,
+        0
+      ],
+      "id": "2e88cc0b-0291-4c11-826e-0106c072ae3b",
+      "name": "Message a model",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "J6xQMigrXS3dvtIc",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Get Users from Batch",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Get Active Loan Products",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Users from Batch": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Active Loan Products": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Stage 1: Rule-Based Pre-Filter": {
+      "main": [
+        [
+          {
+            "node": "Stage 2: Complex Logic Filter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stage 2: Complex Logic Filter": {
+      "main": [
+        [
+          {
+            "node": "Needs AI Check?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs AI Check?": {
+      "main": [
+        [
+          {
+            "node": "Message a model",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Direct Pass (No AI)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Response": {
+      "main": [
+        [
+          {
+            "node": "Merge All Matches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Direct Pass (No AI)": {
+      "main": [
+        [
+          {
+            "node": "Merge All Matches",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge All Matches": {
+      "main": [
+        [
+          {
+            "node": "Save Matches to Database",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Matches to Database": {
+      "main": [
+        [
+          {
+            "node": "Call 'Workflow C - User Notification'",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call 'Workflow C - User Notification'": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge": {
+      "main": [
+        [
+          {
+            "node": "Stage 1: Rule-Based Pre-Filter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Message a model": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "d307ca08-1c02-44eb-aa73-6f4a76f4d38e",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "3a5a2512949399115565867a73a413ec6ba215c8f2df385f78b33238a6639b7c"
+  },
+  "id": "ZXm4XrjpWLRVqtUv",
+  "tags": [
+    {
+      "name": "loan-engine",
+      "id": "LARidlu9EUnt1thM",
+      "updatedAt": "2025-12-06T08:04:41.216Z",
+      "createdAt": "2025-12-06T08:04:41.216Z"
+    }
+  ]
+}

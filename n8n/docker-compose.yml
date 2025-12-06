@@ -1,0 +1,91 @@
+# =============================================================================
+# n8n Self-Hosted Configuration
+# =============================================================================
+# Loan Eligibility Engine - Workflow Automation
+#
+# Usage:
+#   1. Copy .env.example to .env and fill in values
+#   2. Run: docker-compose up -d
+#   3. Access n8n at http://localhost:5678
+# =============================================================================
+
+version: "3.8"
+
+services:
+  # ---------------------------------------------------------------------------
+  # n8n Workflow Automation Engine
+  # ---------------------------------------------------------------------------
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    container_name: loan-engine-n8n
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+
+    environment:
+      # Basic Auth (required for production)
+      - N8N_BASIC_AUTH_ACTIVE=true
+      - N8N_BASIC_AUTH_USER=${N8N_USER:-admin}
+      - N8N_BASIC_AUTH_PASSWORD=${N8N_PASSWORD:-changeme}
+
+      # Encryption key for credentials (IMPORTANT: keep this secret!)
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY:-change-this-to-a-32-char-secret}
+
+      # Host configuration
+      - N8N_HOST=${N8N_HOST:-localhost}
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=${N8N_PROTOCOL:-http}
+
+      # Webhook URL (for external services to call n8n)
+      - WEBHOOK_URL=${WEBHOOK_URL:-http://localhost:5678/}
+
+      # Timezone
+      - GENERIC_TIMEZONE=${TIMEZONE:-UTC}
+      - TZ=${TIMEZONE:-UTC}
+
+      # Execution settings
+      - EXECUTIONS_DATA_PRUNE=true
+      - EXECUTIONS_DATA_MAX_AGE=168 # 7 days in hours
+
+      # Logging
+      - N8N_LOG_LEVEL=info
+      - N8N_LOG_OUTPUT=console
+
+      # Optional: Use PostgreSQL for n8n data (instead of SQLite)
+      # Uncomment below to use external database for n8n itself
+      # - DB_TYPE=postgresdb
+      # - DB_POSTGRESDB_HOST=${N8N_DB_HOST:-postgres}
+      # - DB_POSTGRESDB_PORT=5432
+      # - DB_POSTGRESDB_DATABASE=${N8N_DB_NAME:-n8n}
+      # - DB_POSTGRESDB_USER=${N8N_DB_USER:-n8n}
+      # - DB_POSTGRESDB_PASSWORD=${N8N_DB_PASSWORD:-n8n_password}
+
+    volumes:
+      # Persist n8n data (workflows, credentials, executions)
+      - n8n_data:/home/node/.n8n
+
+      # Local files directory (for file-based operations)
+      - ./local_files:/files
+
+      # Import workflow files (optional)
+      - ./workflows:/home/node/workflows:ro
+
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:5678/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+# =============================================================================
+# VOLUMES
+# =============================================================================
+volumes:
+  n8n_data:
+    driver: local
+# =============================================================================
+# NETWORKS (optional - use if adding more services)
+# =============================================================================
+# networks:
+#   loan-engine-network:
+#     driver: bridge
